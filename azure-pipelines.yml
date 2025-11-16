@@ -1,0 +1,62 @@
+trigger:
+- main
+
+pool:
+  name: 'jp_pool'
+
+variables:
+  ACR_LOGIN_SERVER: 'jpacr05.azurecr.io'
+  IMAGE_NAME: 'staticwebapp'
+
+steps:
+
+- task: Docker@2
+  displayName: Build Docker Image
+  inputs:
+    containerRegistry: 'azure-staticweb-connection'
+    repository: '$(IMAGE_NAME)'
+    command: build
+    Dockerfile: '**/Dockerfile'
+    tags: |
+      latest
+
+- task: Docker@2
+  displayName: Push to ACR
+  inputs:
+    containerRegistry: 'azure-staticweb-connection'
+    repository: '$(IMAGE_NAME)'
+    command: push
+    tags: |
+      latest
+
+- task: AzureCLI@2
+  displayName: Deploy to ACI
+  inputs:
+    azureSubscription: 'azure-staticweb-connection'
+    scriptType: bash
+    scriptLocation: inlineScript
+    inlineScript: |
+      echo "Deploying container instance..."
+
+      # Derive ACR name from login server (e.g. jpacr05.azurecr.io -> jpacr05)
+      ACR_NAME=$(echo "$(ACR_LOGIN_SERVER)" | cut -d'.' -f1)
+
+      # Pull ACR credentials (requires the service principal used by the pipeline
+      # to have permission to list credentials for the ACR). This avoids hardcoding
+      # username/password in pipeline variables.
+      echo "Getting ACR credentials for $ACR_NAME"
+      ACR_USERNAME=$(az acr credential show -n "$ACR_NAME" --query "username" -o tsv)
+      ACR_PASSWORD=$(az acr credential show -n "$ACR_NAME" --query "passwords[0].value" -o tsv)
+
+      # Fixed resource-group name (remove typo) and create ACI instance.
+      az container create \
+        --resource-group staticwebstoragejp \
+        --name staticweb-container \
+        --image $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
+        --cpu 1 --memory 1 \
+        --registry-login-server $(ACR_LOGIN_SERVER) \
+        --registry-username "$ACR_USERNAME" \
+        --registry-password "$ACR_PASSWORD" \
+        --dns-name-label jpstaticwebapp \
+        --ports 80 \
+        --restart-policy Always
